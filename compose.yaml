@@ -1,0 +1,79 @@
+# Factor: production stack on server0.
+# Secrets live in .env and backup/backup.env + backup/restic-pass (never committed).
+# "name: factor" keeps the volume names (factor_factor_pgdata) whatever folder this runs from.
+name: factor
+
+services:
+  # Dedicated Postgres for factor (split out from the shared dev-postgres-container)
+  postgres:
+    image: postgres:18
+    container_name: factor-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - factor_pgdata:/var/lib/postgresql
+    networks:
+      - factor-network
+
+  # restic backups of the factor-postgres database to Cloudflare R2
+  backup:
+    build: ./backup
+    container_name: factor-backup
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Madrid
+    volumes:
+      - ./backup/backup.env:/config/backup.env:ro
+      - ./backup/restic-pass:/config/restic-pass:ro
+      - restic-cache:/root/.cache/restic
+    networks:
+      - factor-network
+    depends_on:
+      - postgres
+
+  # NestJS Backend
+  backend:
+    build:
+      context: ./back
+      dockerfile: Dockerfile
+    container_name: factor-backend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL}
+      FRONTEND_URL: ${FRONTEND_URL}
+    ports:
+      - "127.0.0.1:3080:3000"
+    depends_on:
+      - postgres
+    networks:
+      - factor-network
+
+  # React/Vite Frontend with Nginx
+  frontend:
+    build:
+      context: ./front
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3000}
+    container_name: factor-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - backend
+    networks:
+      - factor-network
+
+volumes:
+  factor_pgdata:
+  restic-cache:
+
+networks:
+  factor-network:
+    driver: bridge
